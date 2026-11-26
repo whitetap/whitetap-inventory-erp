@@ -258,6 +258,70 @@ class TenantIsolationTests(unittest.TestCase):
                 tenant.approval_status, tenant.is_active = 'approved', True
                 db.session.commit()
 
+    def test_owner_tenant_account_age_and_delete(self):
+        tenant_id = 9001
+        product_id = uuid4()
+        with app.app_context():
+            tenant = Tenant(
+                id=tenant_id, name='Delete Test Organization', slug='delete-test',
+                approval_status='approved', is_active=True,
+                created_at=datetime.now(timezone.utc) - timedelta(days=50)
+            )
+            db.session.add_all([
+                tenant,
+                TenantUser(
+                    tenant_id=tenant_id, email='delete@example.test',
+                    password_hash='unused', role='admin'
+                ),
+            ])
+            db.session.commit()
+        with app.test_request_context('/'):
+            g.current_tenant = db.session.get(Tenant, tenant_id)
+            product = Product(
+                id=product_id, sku='DELETE-TEST', qr_code='DELETE-TEST-QR',
+                name='Delete Test Product', current_stock=Decimal('1'),
+                parent_stock=Decimal('0'), min_stock_level=Decimal('0')
+            )
+            db.session.add(product)
+            db.session.flush()
+            db.session.add(UsageLog(
+                product_id=product_id, quantity_used=1,
+                technician_name='Delete test'
+            ))
+            db.session.commit()
+
+        owner = app.test_client()
+        original = app.config['SUPER_ADMIN_PASSWORD_HASH']
+        app.config['SUPER_ADMIN_PASSWORD_HASH'] = generate_password_hash('owner-test-password')
+        self.addCleanup(app.config.update, SUPER_ADMIN_PASSWORD_HASH=original)
+        login_page = owner.get('/super-admin/owner-login')
+        token = re.search(rb'name="csrf_token" value="([^"]+)"', login_page.data).group(1).decode()
+        owner.post('/super-admin/owner-login', data={
+            'csrf_token': token, 'password': 'owner-test-password'
+        })
+        page = owner.get('/super-admin/tenants')
+        self.assertIn(b'Account age', page.data)
+        self.assertIn(b'50 days', page.data)
+        self.assertIn(b'Delete', page.data)
+        token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+        self.assertEqual(
+            owner.post(f'/super-admin/tenants/{tenant_id}/delete').status_code, 400
+        )
+        response = owner.post(
+            f'/super-admin/tenants/{tenant_id}/delete',
+            data={'csrf_token': token}
+        )
+        self.assertEqual(response.status_code, 302)
+        with app.app_context():
+            self.assertIsNone(db.session.get(Tenant, tenant_id))
+            self.assertEqual(TenantUser.query.filter_by(tenant_id=tenant_id).count(), 0)
+            self.assertIsNone(db.session.get(Product, product_id))
+            remaining_usage_logs = db.session.execute(
+                text('SELECT COUNT(*) FROM usage_logs WHERE product_id = :product_id'),
+                {'product_id': product_id.hex}
+            ).scalar()
+            self.assertEqual(remaining_usage_logs, 0)
+
     def test_owner_access_disabled_without_password(self):
         original = app.config['SUPER_ADMIN_PASSWORD_HASH']
         app.config['SUPER_ADMIN_PASSWORD_HASH'] = ''

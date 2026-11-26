@@ -20,17 +20,19 @@
   <div class="card shadow-sm border-0">
     <div class="table-responsive">
       <table class="table align-middle mb-0">
-        <thead class="table-light"><tr><th>Organization</th><th>URL slug</th><th>Initial admin email</th><th>Signup date</th><th>Approval</th><th>Account</th><th>Action</th></tr></thead>
+        <thead class="table-light"><tr><th>Organization</th><th>URL slug</th><th>Initial admin email</th><th>Signup date</th><th>Account age</th><th>Approval</th><th>Account</th><th>Action</th></tr></thead>
         <tbody>
-        {% for tenant, initial_admin_email in tenants %}
+        {% for tenant, initial_admin_email, account_age in tenants %}
         <tr>
           <td>{{ tenant.name }}</td>
           <td>{{ tenant.slug }}</td>
           <td>{{ initial_admin_email or 'No administrator' }}</td>
           <td>{{ tenant.created_at.strftime('%Y-%m-%d') if tenant.created_at else 'Unknown' }}</td>
+          <td>{{ account_age }}</td>
           <td>{{ tenant.approval_status|capitalize }}</td>
           <td>{{ 'Active' if tenant.is_active and tenant.approval_status == 'approved' else 'Locked' }}</td>
           <td>
+            <div class="d-flex flex-wrap gap-2">
             {% if tenant.approval_status == 'pending' %}{% set action = 'approve' %}{% set label = 'Approve' %}
             {% elif tenant.approval_status in ('approved', 'suspended') %}{% set action = 'lock' if tenant.is_active and tenant.approval_status == 'approved' else 'unlock' %}{% set label = 'Lock' if action == 'lock' else 'Unlock' %}
             {% else %}{% set action = none %}{% endif %}
@@ -40,13 +42,18 @@
               <button class="btn btn-sm {{ 'btn-outline-danger' if action == 'lock' else 'btn-primary' }}" type="submit" aria-label="{{ label }} {{ tenant.name }}">{{ label }}</button>
             </form>
             {% else %}<span class="text-secondary">Requires database review</span>{% endif %}
+            <form method="post" action="{{ url_for('super_admin_tenant_action', tenant_id=tenant.id, action='delete') }}" onsubmit="return confirm(this.dataset.confirmMessage)" data-confirm-message="Permanently delete {{ tenant.name }} and all its data? This cannot be undone.">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
+            </form>
+            </div>
           </td>
         </tr>
-        {% else %}<tr><td colspan="7" class="text-center text-secondary py-4">No organizations found.</td></tr>{% endfor %}
+        {% else %}<tr><td colspan="8" class="text-center text-secondary py-4">No organizations found.</td></tr>{% endfor %}
         </tbody>
       </table>
     </div>
-    <div class="card-footer text-secondary small">Initial admin email is the earliest remaining administrator account; it may not be the organization owner.</div>
+    <div class="card-footer text-secondary small">Account age is measured from the signup date. Initial admin email is the earliest remaining administrator account; it may not be the organization owner. Deleting an organization permanently deletes its data.</div>
   </div>
 </main>
 </body>

@@ -551,14 +551,68 @@ def super_admin_tenants():
     tenants = db.session.query(Tenant, initial_admin_email.label('initial_admin_email')).order_by(
         Tenant.name, Tenant.id
     ).all()
+    tenants = [
+        (tenant, initial_admin_email, tenant_account_age(tenant.created_at))
+        for tenant, initial_admin_email in tenants
+    ]
     return render_template('super_admin_tenants.html', tenants=tenants)
+
+
+def tenant_account_age(created_at):
+    if not created_at:
+        return 'Unknown'
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    elapsed = datetime.now(timezone.utc) - created_at.astimezone(timezone.utc)
+    if elapsed < timedelta(days=1):
+        return 'Less than 1 day'
+    days = elapsed.days
+    return f'{days} day{"s" if days != 1 else ""}'
+
+
+def delete_tenant_data(tenant):
+    g.current_tenant = tenant
+    usage_logs = UsageLog.query.filter(
+        UsageLog.product.has(Product.tenant_id == tenant.id)
+    ).all()
+    for record in usage_logs:
+        db.session.delete(record)
+    db.session.flush()
+
+    dependent_models = (
+        ProformaInvoiceItem,
+        QuotationItem,
+        PurchaseOrderItem,
+        PurchaseOrderEvent,
+        TintRecipeItem,
+        ProformaInvoice,
+        Quotation,
+        PurchaseOrder,
+        TintRecipe,
+        Client,
+        Product,
+        ProductCategory,
+    )
+    for model in dependent_models:
+        for record in model.query.filter_by(tenant_id=tenant.id).all():
+            db.session.delete(record)
+        db.session.flush()
+    for user in TenantUser.query.filter_by(tenant_id=tenant.id).all():
+        db.session.delete(user)
+    db.session.delete(tenant)
+    db.session.commit()
 
 
 @app.route('/super-admin/tenants/<int:tenant_id>/<action>', methods=['POST'])
 def super_admin_tenant_action(tenant_id, action):
-    if action not in ('approve', 'lock', 'unlock'):
+    if action not in ('approve', 'lock', 'unlock', 'delete'):
         abort(404)
     tenant = Tenant.query.filter_by(id=tenant_id).with_for_update().first_or_404()
+    if action == 'delete':
+        delete_tenant_data(tenant)
+        app.logger.info('Super administrator deleted organization id %s', tenant_id)
+        flash('Organization and its data were deleted.', 'success')
+        return redirect(url_for('super_admin_tenants'))
     if action == 'approve' and tenant.approval_status == 'pending':
         tenant.approval_status = 'approved'
         tenant.is_active = True
