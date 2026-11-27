@@ -73,6 +73,7 @@ class TenantUser(db.Model):
     email = db.Column(db.String(255), nullable=False)
     password_hash = db.Column(db.Text, nullable=False)
     role = db.Column(db.String(50), nullable=False)
+    is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
@@ -373,6 +374,7 @@ ADMIN_ENDPOINTS = {
     'admin_dashboard', 'admin_usage_logs', 'admin_proforma_invoices',
     'proforma_invoice_detail', 'delete_proforma_invoice', 'admin_added_products',
     'admin_add_product', 'admin_transfer_stock', 'edit_product', 'delete_product',
+    'admin_staff', 'admin_staff_action', 'admin_change_password',
 }
 
 
@@ -441,7 +443,10 @@ def resolve_tenant_and_authenticate():
         return redirect(url_for('login'))
     user_id = session.get('tenant_user_id')
     user = TenantUser.query.filter_by(id=user_id, tenant_id=tenant.id).first() if user_id else None
-    if not user or user.role not in ('admin', 'staff'):
+    credential = session.get('tenant_credential', '')
+    if (not user or not user.is_active or user.role not in ('admin', 'staff')
+            or not isinstance(credential, str)
+            or not secrets.compare_digest(credential, tenant_credential_fingerprint(user))):
         session.clear()
         if request.endpoint.startswith('api_') or request.endpoint == 'delete_tint_recipe' or request.is_json:
             return jsonify({'error': 'Authentication required'}), 401
@@ -468,6 +473,12 @@ def csrf_token():
 
 def tenant_can_access(tenant):
     return tenant.approval_status == 'approved' and tenant.is_active
+
+
+def tenant_credential_fingerprint(user):
+    key = app.config['SECRET_KEY'].encode('utf-8')
+    value = f'{user.id}:{user.tenant_id}:{user.role}:{user.password_hash}'
+    return hmac.new(key, value.encode('utf-8'), hashlib.sha256).hexdigest()
 
 
 def tenant_access_message(tenant):
@@ -1597,13 +1608,104 @@ def login():
             TenantUser.tenant_id == g.current_tenant.id,
             db.func.lower(TenantUser.email) == email
         ).one_or_none()
-        if user and user.role in ('admin', 'staff') and check_password_hash(user.password_hash, password):
+        if user and user.is_active and user.role in ('admin', 'staff') and check_password_hash(user.password_hash, password):
             session.clear()
             session['tenant_user_id'] = user.id
+            session['tenant_credential'] = tenant_credential_fingerprint(user)
             session['logged_in'] = user.role == 'admin'
             return redirect(url_for('admin_dashboard' if user.role == 'admin' else 'staff_inventory'))
         flash('Incorrect email or password', 'error')
     return render_template('login.html')
+
+
+@tenant_route('/admin/staff', methods=['GET', 'POST'], legacy=False)
+def admin_staff():
+    if request.method == 'POST':
+        email = request.form.get('email', '').strip().lower()
+        password = request.form.get('password', '')
+        if len(email) > 255 or not EMAIL_PATTERN.fullmatch(email):
+            flash('Enter a valid email address.', 'error')
+        elif not 12 <= len(password) <= 1024:
+            flash('Password must contain between 12 and 1024 characters.', 'error')
+        elif password != request.form.get('confirm_password', ''):
+            flash('Passwords do not match.', 'error')
+        else:
+            try:
+                lock_user_provisioning()
+                existing = TenantUser.query.filter(
+                    TenantUser.tenant_id == g.current_tenant.id,
+                    func.lower(TenantUser.email) == email
+                ).first()
+                if existing:
+                    flash('An account with this email already exists in this organization.', 'error')
+                else:
+                    db.session.add(TenantUser(
+                        tenant_id=g.current_tenant.id, email=email, role='staff',
+                        password_hash=generate_password_hash(password)
+                    ))
+                    db.session.commit()
+                    flash('Staff account created. Share the login link and credentials securely.', 'success')
+            except IntegrityError:
+                db.session.rollback()
+                app.logger.exception('Staff account creation conflicted for tenant id %s', g.current_tenant.id)
+                flash('Unable to create the account because of a conflict. Please try again.', 'error')
+        return redirect(url_for('admin_staff'))
+    staff = TenantUser.query.filter_by(
+        tenant_id=g.current_tenant.id, role='staff'
+    ).order_by(TenantUser.email, TenantUser.id).all()
+    return render_template('admin_staff.html', staff=staff)
+
+
+@tenant_route('/admin/staff/<int:user_id>/<action>', methods=['POST'], legacy=False)
+def admin_staff_action(user_id, action):
+    if action not in ('disable', 'enable', 'reset-password'):
+        abort(404)
+    user = TenantUser.query.filter_by(
+        id=user_id, tenant_id=g.current_tenant.id, role='staff'
+    ).with_for_update().first_or_404()
+    if action == 'disable':
+        if not user.is_active:
+            abort(409)
+        user.is_active = False
+        user.password_hash = generate_password_hash(secrets.token_urlsafe(32))
+        message = 'Staff account disabled. A new password is required to enable it.'
+    else:
+        if action == 'enable' and user.is_active:
+            abort(409)
+        if action == 'reset-password' and not user.is_active:
+            abort(409)
+        password = request.form.get('password', '')
+        if not 12 <= len(password) <= 1024:
+            flash('Password must contain between 12 and 1024 characters.', 'error')
+            return redirect(url_for('admin_staff'))
+        if password != request.form.get('confirm_password', ''):
+            flash('Passwords do not match.', 'error')
+            return redirect(url_for('admin_staff'))
+        user.password_hash = generate_password_hash(password)
+        user.is_active = True
+        message = 'Staff account enabled.' if action == 'enable' else 'Staff password updated.'
+    db.session.commit()
+    flash(message, 'success')
+    return redirect(url_for('admin_staff'))
+
+
+@tenant_route('/admin/password', methods=['POST'], legacy=False)
+def admin_change_password():
+    current_password = request.form.get('current_password', '')
+    password = request.form.get('password', '')
+    if not check_password_hash(g.current_user.password_hash, current_password):
+        flash('Current password is incorrect.', 'error')
+    elif not 12 <= len(password) <= 1024:
+        flash('Password must contain between 12 and 1024 characters.', 'error')
+    elif password != request.form.get('confirm_password', ''):
+        flash('Passwords do not match.', 'error')
+    else:
+        g.current_user.password_hash = generate_password_hash(password)
+        db.session.commit()
+        session['tenant_credential'] = tenant_credential_fingerprint(g.current_user)
+        flash('Your password has been updated. Other sessions must sign in again.', 'success')
+    return redirect(url_for('admin_staff'))
+
 
 @tenant_route('/logout')
 def logout():

@@ -31,6 +31,7 @@ class BootstrapTests(unittest.TestCase):
                     email VARCHAR(255) NOT NULL,
                     password_hash TEXT NOT NULL,
                     role VARCHAR(50) NOT NULL,
+                    is_active BOOLEAN NOT NULL DEFAULT 1,
                     created_at TIMESTAMP
                 );
                 INSERT INTO tenants (id, name, slug) VALUES (1, 'Whitetap', 'whitetap');

@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block title %}Manage staff - Aviation ERP{% endblock %}
+{% block page_title %}Manage staff{% endblock %}
+
+{% block sidebar_navigation %}
+<li class="nav-item"><a class="nav-link" href="{{ url_for('admin_dashboard') }}"><i class="fas fa-chart-simple me-2"></i>Admin dashboard</a></li>
+<li class="nav-item"><a class="nav-link active" href="{{ url_for('admin_staff') }}"><i class="fas fa-user-gear me-2"></i>Manage staff &amp; password</a></li>
+<li class="nav-item mt-auto"><a class="nav-link" href="{{ url_for('logout') }}"><i class="fas fa-arrow-right-from-bracket me-2"></i>Sign out</a></li>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid">
+  <h1 class="h2 mb-4">Staff access</h1>
+  <section class="card p-4 mb-4">
+    <h2 class="h5">Organization sign-in link</h2>
+    <p>Share this link with your staff. They sign in with their individual email and password.</p>
+    <input id="staff-login-link" class="form-control" aria-label="Organization sign-in link" readonly value="{{ url_for('login') }}" onclick="this.select()">
+    <p class="small mt-2 mb-0">Share passwords separately using a secure channel.</p>
+  </section>
+  <section class="card p-4 mb-4">
+    <h2 class="h5">Create a staff account</h2>
+    <form method="post" action="{{ url_for('admin_staff') }}" class="row g-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="col-md-4"><label class="form-label" for="staff-email">Email</label><input id="staff-email" class="form-control" type="email" name="email" maxlength="255" autocomplete="off" required></div>
+      <div class="col-md-4"><label class="form-label" for="staff-password">Password</label><input id="staff-password" class="form-control" type="password" name="password" minlength="12" maxlength="1024" autocomplete="new-password" required></div>
+      <div class="col-md-4"><label class="form-label" for="staff-confirm">Confirm password</label><input id="staff-confirm" class="form-control" type="password" name="confirm_password" minlength="12" maxlength="1024" autocomplete="new-password" required></div>
+      <div class="col-12"><p class="small mb-2">Passwords must contain at least 12 characters.</p><button class="btn btn-primary" type="submit">Create staff account</button></div>
+    </form>
+  </section>
+  <section class="card p-4 mb-4">
+    <h2 class="h5">Staff accounts</h2>
+    {% for user in staff %}
+    <div class="border-top py-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div><strong>{{ user.email }}</strong> &mdash; {{ 'Active' if user.is_active else 'Disabled' }}</div>
+        {% if user.is_active %}
+        <form method="post" action="{{ url_for('admin_staff_action', user_id=user.id, action='disable') }}" onsubmit="return confirm('Disable this staff account? Its current password will stop working.')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn btn-outline-warning btn-sm" type="submit">Disable</button>
+        </form>
+        {% endif %}
+      </div>
+      <form method="post" action="{{ url_for('admin_staff_action', user_id=user.id, action='reset-password' if user.is_active else 'enable') }}" class="row g-2 align-items-end mt-1">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="col-md-4"><label class="form-label" for="password-{{ user.id }}">New password</label><input id="password-{{ user.id }}" class="form-control" type="password" name="password" minlength="12" maxlength="1024" autocomplete="new-password" required></div>
+        <div class="col-md-4"><label class="form-label" for="confirm-{{ user.id }}">Confirm password</label><input id="confirm-{{ user.id }}" class="form-control" type="password" name="confirm_password" minlength="12" maxlength="1024" autocomplete="new-password" required></div>
+        <div class="col-md-4"><button class="btn btn-outline-light" type="submit">{{ 'Reset password' if user.is_active else 'Enable with new password' }}</button></div>
+      </form>
+    </div>
+    {% else %}<p class="mb-0">No staff accounts yet.</p>{% endfor %}
+  </section>
+  <section class="card p-4">
+    <h2 class="h5">Change your admin password</h2>
+    <form method="post" action="{{ url_for('admin_change_password') }}" class="row g-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="col-md-4"><label class="form-label" for="current-password">Current password</label><input id="current-password" class="form-control" type="password" name="current_password" autocomplete="current-password" required></div>
+      <div class="col-md-4"><label class="form-label" for="admin-password">New password</label><input id="admin-password" class="form-control" type="password" name="password" minlength="12" maxlength="1024" autocomplete="new-password" required></div>
+      <div class="col-md-4"><label class="form-label" for="admin-confirm">Confirm password</label><input id="admin-confirm" class="form-control" type="password" name="confirm_password" minlength="12" maxlength="1024" autocomplete="new-password" required></div>
+      <div class="col-12"><button class="btn btn-primary" type="submit">Change password</button></div>
+    </form>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const staffLoginLink = document.getElementById('staff-login-link');
+  staffLoginLink.value = window.location.origin + staffLoginLink.value;
+</script>
+{% endblock %}

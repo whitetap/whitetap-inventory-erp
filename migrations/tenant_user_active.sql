@@ -1,0 +1,10 @@
+BEGIN;
+
+ALTER TABLE public.tenant_users
+    ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+
+ALTER TABLE public.tenant_users
+    ALTER COLUMN is_active SET DEFAULT TRUE,
+    ALTER COLUMN is_active SET NOT NULL;
+
+COMMIT;

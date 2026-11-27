@@ -24,6 +24,15 @@ organizations approved and active; new rows default to pending and inactive.
 It preserves statuses on rerun and aborts if only one approval column exists
 or existing values are null. It does not delete tenant data.
 
+Before deploying staff management, run `migrations/tenant_user_active.sql` on a
+restored PostgreSQL copy, then on production before deploying the application.
+It adds an active flag to tenant users, defaulting existing and newly provisioned
+accounts to active. Rerunning the migration preserves existing flags; it fails
+if an existing flag contains NULL. The older application can continue to run
+after the migration, but will not enforce staff disabling, so do not use the new
+management features until all application instances have been updated.
+Existing tenant sessions will need to sign in again after the update.
+
 Verify database constraints independently: category names, normalized client
 names, invoice numbers, quotation numbers and purchase order numbers must be
 unique per tenant rather than globally; `tenant_users` must prevent duplicate
@@ -102,6 +111,17 @@ The command prompts for email and password; passwords are hashed with Werkzeug.
 Create accounts for each company and staff member. It does not create companies.
 Passwords must be at least 12 characters.
 Do not pass passwords on the command line.
+
+After signing in, an organization administrator can use **Manage staff &
+password** to create separate staff accounts, view the organization sign-in
+link, disable staff, reset staff passwords, or change their own password.
+Passwords must contain 12 to 1024 characters; share initial or reset passwords
+with staff separately over a secure channel. Accounts are not emailed
+automatically. Disabling a staff account invalidates its current password and
+sessions; re-enabling it requires a new password. A staff password reset or an
+admin password change invalidates that user's other sessions on their next
+request. Already-running requests cannot be cancelled. Changes take effect only
+when all serving instances run the updated application.
 
 ### System owner approvals
 

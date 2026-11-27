@@ -78,6 +78,116 @@ class TenantIsolationTests(unittest.TestCase):
             'csrf_token': token, 'email': 'admin@example.test', 'password': password
         })
 
+    def test_staff_management_and_password_changes(self):
+        tenant_id = 9900
+        slug = 'staff-management-test'
+        with app.app_context():
+            db.session.add(Tenant(
+                id=tenant_id, name='Staff Management Test', slug=slug,
+                approval_status='approved', is_active=True
+            ))
+            db.session.add(TenantUser(
+                id=9900, tenant_id=tenant_id, email='manager@example.test',
+                password_hash=generate_password_hash('manager-password-123'), role='admin'
+            ))
+            db.session.commit()
+
+        def cleanup():
+            with app.app_context():
+                for user in TenantUser.query.filter_by(tenant_id=tenant_id).all():
+                    db.session.delete(user)
+                tenant = db.session.get(Tenant, tenant_id)
+                if tenant:
+                    db.session.delete(tenant)
+                db.session.commit()
+        self.addCleanup(cleanup)
+
+        def login(client, email, password):
+            page = client.get(f'/{slug}/login')
+            token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+            return client.post(f'/{slug}/login', data={
+                'csrf_token': token, 'email': email, 'password': password
+            })
+
+        admin = app.test_client()
+        second_admin_session = app.test_client()
+        staff_client = app.test_client()
+        self.assertEqual(admin.get(f'/{slug}/admin/staff').status_code, 302)
+        self.assertEqual(login(admin, 'manager@example.test', 'manager-password-123').status_code, 302)
+        self.assertEqual(login(second_admin_session, 'manager@example.test', 'manager-password-123').status_code, 302)
+        page = admin.get(f'/{slug}/admin/staff')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(f'value="/{slug}/login"'.encode(), page.data)
+        token = re.search(rb'name="csrf_token" value="([^"]+)"', page.data).group(1).decode()
+        create = {'csrf_token': token, 'email': 'STAFF@example.test',
+                  'password': 'staff-password-123', 'confirm_password': 'staff-password-123'}
+        self.assertEqual(admin.post(f'/{slug}/admin/staff', data={}).status_code, 400)
+        self.assertEqual(admin.post(f'/{slug}/admin/staff', data=create).status_code, 302)
+        second_staff = dict(create, email='second@example.test',
+                            password='second-password-123', confirm_password='second-password-123')
+        self.assertEqual(admin.post(f'/{slug}/admin/staff', data=second_staff).status_code, 302)
+        second_staff_client = app.test_client()
+        self.assertEqual(login(second_staff_client, 'second@example.test', 'second-password-123').status_code, 302)
+        duplicate = admin.post(f'/{slug}/admin/staff', data=create, follow_redirects=True)
+        self.assertIn(b'already exists', duplicate.data)
+        invalid = dict(create, email='bad', password='short', confirm_password='short')
+        self.assertIn(b'valid email', admin.post(
+            f'/{slug}/admin/staff', data=invalid, follow_redirects=True
+        ).data)
+        with app.app_context():
+            staff = TenantUser.query.filter_by(tenant_id=tenant_id, email='staff@example.test').one()
+            staff_id = staff.id
+            self.assertTrue(check_password_hash(staff.password_hash, 'staff-password-123'))
+
+        response = login(staff_client, 'staff@example.test', 'staff-password-123')
+        self.assertTrue(response.location.endswith(f'/{slug}/staff-inventory'))
+        self.assertEqual(staff_client.get(response.location).status_code, 200)
+        self.assertEqual(staff_client.get(f'/{slug}/admin/staff').status_code, 403)
+        staff_page = staff_client.get(f'/{slug}/staff-inventory')
+        staff_token = re.search(rb'name="csrf_token" value="([^"]+)"', staff_page.data).group(1).decode()
+        self.assertEqual(staff_client.post(f'/{slug}/admin/staff', data={
+            'csrf_token': staff_token
+        }).status_code, 403)
+        self.assertEqual(staff_client.post(f'/{slug}/admin/password', data={
+            'csrf_token': staff_token
+        }).status_code, 403)
+        self.assertEqual(admin.post(f'/{slug}/admin/staff/2/disable', data={
+            'csrf_token': token
+        }).status_code, 404)
+        self.assertEqual(admin.post(f'/{slug}/admin/staff/{staff_id}/disable', data={
+            'csrf_token': token
+        }).status_code, 302)
+        disabled_client = app.test_client()
+        self.assertEqual(login(disabled_client, 'staff@example.test', 'staff-password-123').status_code, 200)
+        enabled = {'csrf_token': token, 'password': 'new-staff-password',
+                   'confirm_password': 'new-staff-password'}
+        self.assertEqual(admin.post(
+            f'/{slug}/admin/staff/{staff_id}/enable', data=enabled
+        ).status_code, 302)
+        self.assertEqual(staff_client.get(f'/{slug}/staff-inventory').status_code, 302)
+        self.assertEqual(login(staff_client, 'staff@example.test', 'staff-password-123').status_code, 200)
+        self.assertEqual(login(staff_client, 'staff@example.test', 'new-staff-password').status_code, 302)
+        reset = {'csrf_token': token, 'password': 'reset-staff-password',
+                 'confirm_password': 'reset-staff-password'}
+        self.assertEqual(admin.post(
+            f'/{slug}/admin/staff/{staff_id}/reset-password', data=reset
+        ).status_code, 302)
+        self.assertEqual(staff_client.get(f'/{slug}/staff-inventory').status_code, 302)
+        self.assertEqual(login(staff_client, 'staff@example.test', 'reset-staff-password').status_code, 302)
+        self.assertEqual(second_staff_client.get(f'/{slug}/staff-inventory').status_code, 200)
+
+        wrong_password = {'csrf_token': token, 'current_password': 'wrong',
+                          'password': 'new-manager-password', 'confirm_password': 'new-manager-password'}
+        self.assertIn(b'Current password is incorrect', admin.post(
+            f'/{slug}/admin/password', data=wrong_password, follow_redirects=True
+        ).data)
+        changed = dict(wrong_password, current_password='manager-password-123')
+        self.assertEqual(admin.post(f'/{slug}/admin/password', data=changed).status_code, 302)
+        self.assertEqual(admin.get(f'/{slug}/admin/staff').status_code, 200)
+        self.assertEqual(second_admin_session.get(f'/{slug}/admin/staff').status_code, 302)
+        self.assertEqual(login(second_admin_session, 'manager@example.test', 'manager-password-123').status_code, 200)
+        self.assertEqual(login(second_admin_session, 'manager@example.test', 'new-manager-password').status_code, 302)
+
     def test_tenant_login_and_isolated_lookup(self):
         response = self.login('whitetap', 'whitetap-password')
         self.assertEqual(response.status_code, 302)
