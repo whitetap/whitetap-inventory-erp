@@ -225,7 +225,7 @@ class TenantIsolationTests(unittest.TestCase):
                 self.login(slug, password)
                 for suffix in (
                     '/staff-inventory', '/export-products', '/export-inventory',
-                    '/export-paints', '/export-carpets', '/staff/quotations',
+                    '/staff/quotations',
                     f'/staff/purchase-orders?supplier={own}%20supplier'
                 ):
                     with self.subTest(slug=slug, route=suffix):
@@ -265,6 +265,87 @@ class TenantIsolationTests(unittest.TestCase):
                 with app.test_request_context('/'):
                     g.current_tenant = db.session.get(Tenant, tenant_id)
                     Product.query.filter_by(id=product_id).delete()
+                    ProductCategory.query.filter_by(id=category_id).delete()
+                    db.session.commit()
+
+    def test_category_exports_and_purchase_order_links_are_tenant_specific(self):
+        created = []
+        try:
+            for tenant_id, name, sku in (
+                (1, 'Aircraft parts', 'CRP-PART-1'),
+                (1, 'Textiles', 'PNT-TEXTILE-1'),
+                (2, 'Other category', 'CRP-OTHER-1'),
+            ):
+                with app.test_request_context('/'):
+                    g.current_tenant = db.session.get(Tenant, tenant_id)
+                    category = ProductCategory(name=name)
+                    db.session.add(category)
+                    db.session.flush()
+                    product = Product(
+                        name=f'Product {name}', sku=sku, qr_code=f'QR-{sku}',
+                        category_id=category.id, current_stock=1, parent_stock=0,
+                        min_stock_level=0, unit_of_measure='each'
+                    )
+                    db.session.add(product)
+                    db.session.flush()
+                    created.append((tenant_id, category.id, product.id))
+                    db.session.commit()
+
+            with app.test_request_context('/'):
+                g.current_tenant = db.session.get(Tenant, 1)
+                category = ProductCategory(name='Empty category')
+                db.session.add(category)
+                db.session.flush()
+                empty_id = category.id
+                created.append((1, empty_id, None))
+                db.session.commit()
+
+            self.login('whitetap', 'whitetap-password')
+            own_id, other_own_id, foreign_id = (item[1] for item in created[:3])
+            page = self.client.get('/whitetap/staff-inventory')
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(f'id="category-{own_id}"'.encode(), page.data)
+            self.assertIn(f'/whitetap/export-category/{own_id}'.encode(), page.data)
+            page = self.client.get('/whitetap/staff/purchase-orders')
+            self.assertIn(f'/whitetap/staff-inventory#category-{own_id}'.encode(), page.data)
+            self.assertIn(b'Aircraft parts', page.data)
+            self.assertNotIn(b'Other category', page.data)
+            self.assertNotIn(b'#paints-section', page.data)
+            self.assertNotIn(b'#carpets-section', page.data)
+
+            response = self.client.get(f'/whitetap/export-category/{own_id}')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.mimetype, 'text/csv')
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            self.assertIn(b'SKU,Name,Unit,Current Stock,Min Level', response.data)
+            self.assertIn(b'CRP-PART-1', response.data)
+            self.assertNotIn(b'PNT-TEXTILE-1', response.data)
+            self.assertNotIn(b'CRP-OTHER-1', response.data)
+            empty_export = self.client.get(f'/whitetap/export-category/{empty_id}')
+            self.assertEqual(empty_export.status_code, 200)
+            self.assertEqual(empty_export.data, b'SKU,Name,Unit,Current Stock,Min Level\r\n')
+            self.assertIn(b'PNT-TEXTILE-1', self.client.get(
+                f'/whitetap/export-category/{other_own_id}'
+            ).data)
+            self.assertEqual(self.client.get(f'/whitetap/export-category/{foreign_id}').status_code, 404)
+            self.assertEqual(self.client.get(f'/whitetap/export-category/{uuid4()}').status_code, 404)
+            self.assertEqual(self.client.get('/whitetap/export-category/not-a-uuid').status_code, 404)
+            for legacy in ('export-paints', 'export-carpets'):
+                response = self.client.get(f'/whitetap/{legacy}')
+                self.assertEqual(response.status_code, 302)
+                self.assertTrue(response.location.endswith('/whitetap/staff-inventory'))
+                response = self.client.get(response.location)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(b'Choose a category to export', response.data)
+            self.login('other', 'other-password')
+            self.assertEqual(self.client.get(f'/other/export-category/{own_id}').status_code, 404)
+            self.assertIn(b'CRP-OTHER-1', self.client.get(f'/other/export-category/{foreign_id}').data)
+        finally:
+            for tenant_id, category_id, product_id in created:
+                with app.test_request_context('/'):
+                    g.current_tenant = db.session.get(Tenant, tenant_id)
+                    if product_id is not None:
+                        Product.query.filter_by(id=product_id).delete()
                     ProductCategory.query.filter_by(id=category_id).delete()
                     db.session.commit()
 

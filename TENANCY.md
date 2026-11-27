@@ -55,6 +55,11 @@ New organizations start with no product categories; administrators create them
 when adding or editing products. Existing category records are preserved,
 including any previously created defaults. Products without a saved category
 are shown as uncategorized rather than classified by SKU.
+Staff can export an individual saved category from the inventory page; category
+exports include all products in that category, regardless of inventory search.
+The old paint and carpet export links redirect to inventory with a notice rather
+than classify products by SKU. Uncategorized products remain available in the
+full inventory export.
 
 Set `DATABASE_URL` and a new, long, random `SECRET_KEY` in the hosting
 environment. Changing the secret signs out existing sessions. HTTPS is required

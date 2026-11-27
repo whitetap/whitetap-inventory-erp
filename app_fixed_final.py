@@ -719,9 +719,9 @@ def build_category_groups(products, categories):
             grouped[category_id].append(product)
         else:
             uncategorized.append(product)
-    groups = [{'name': category.name, 'products': grouped[str(category.id)]} for category in categories]
+    groups = [{'id': category.id, 'name': category.name, 'products': grouped[str(category.id)]} for category in categories]
     if uncategorized:
-        groups.append({'name': 'Uncategorized products', 'products': uncategorized})
+        groups.append({'id': None, 'name': 'Uncategorized products', 'products': uncategorized})
     return groups
 
 def resolve_product_category():
@@ -1520,39 +1520,22 @@ def export_products():
 
 @tenant_route('/export-paints')
 def export_paints():
-    products = tenant_products().filter(Product.sku.ilike('%PNT%')).order_by(Product.name.asc()).all()
-    
-    output = StringIO()
-    writer = csv.writer(output)
-    
-    writer.writerow(['SKU', 'Name', 'Unit', 'Current Stock', 'Min Level'])
-    
-    for product in products:
-        writer.writerow([
-            product.sku or '',
-            product.name or '',
-            product.unit_of_measure or '',
-            float(product.current_stock or 0),
-            float(product.min_stock_level or 0)
-        ])
-    
-    output.seek(0)
-    
-    response = make_response(output.getvalue())
-    response.headers['Content-Disposition'] = 'attachment; filename=paints_inventory.csv'
-    response.headers['Content-type'] = 'text/csv'
-    
-    return response
+    flash('This legacy export has been replaced. Choose a category to export from inventory.', 'error')
+    return redirect(url_for('staff_inventory'))
 
 @tenant_route('/export-carpets')
 def export_carpets():
-    products = tenant_products().filter(Product.sku.ilike('%CRP%')).order_by(Product.name).all()
-    
+    flash('This legacy export has been replaced. Choose a category to export from inventory.', 'error')
+    return redirect(url_for('staff_inventory'))
+
+@tenant_route('/export-category/<uuid:category_id>')
+def export_category(category_id):
+    category = tenant_categories().filter_by(id=category_id).first_or_404()
+    products = tenant_products().filter(Product.category_id == category.id).order_by(Product.name).all()
+
     output = StringIO()
     writer = csv.writer(output)
-    
     writer.writerow(['SKU', 'Name', 'Unit', 'Current Stock', 'Min Level'])
-    
     for product in products:
         writer.writerow([
             product.sku or '',
@@ -1561,13 +1544,10 @@ def export_carpets():
             float(product.current_stock or 0),
             float(product.min_stock_level or 0)
         ])
-    
     output.seek(0)
-    
     response = make_response(output.getvalue())
-    response.headers['Content-Disposition'] = 'attachment; filename=carpets_inventory.csv'
+    response.headers['Content-Disposition'] = f'attachment; filename=category_{category.id}_inventory.csv'
     response.headers['Content-type'] = 'text/csv'
-    
     return response
 
 @tenant_route('/export-inventory')
@@ -1945,7 +1925,8 @@ def staff_purchase_orders():
         low_stock_products=low_stock_products,
         other_products=other_products,
         orders=orders,
-        last_emails=last_emails
+        last_emails=last_emails,
+        product_categories=tenant_categories().order_by(ProductCategory.name).all()
     )
 
 @tenant_route('/staff/purchase-orders/<int:order_id>')
