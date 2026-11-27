@@ -2,6 +2,27 @@
 
 {% block title %}Manage staff - Aviation ERP{% endblock %}
 {% block page_title %}Manage staff{% endblock %}
+{% block body_class %}staff-management{% endblock %}
+
+{% block extra_styles %}
+<style>
+body.staff-management .card {
+  background: #1e293b;
+  color: #f8fafc;
+}
+body.staff-management .form-control {
+  background: #fff;
+  color: #212529;
+}
+body.staff-management .form-control:focus {
+  background: #fff;
+  color: #212529;
+}
+body.staff-management .alert .btn-close {
+  filter: none;
+}
+</style>
+{% endblock %}
 
 {% block sidebar_navigation %}
 <li class="nav-item"><a class="nav-link" href="{{ url_for('admin_dashboard') }}"><i class="fas fa-chart-simple me-2"></i>Admin dashboard</a></li>
